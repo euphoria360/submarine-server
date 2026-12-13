@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests
+        run: go test -count=1 ./...
+
+      - name: Build and package archives
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -e
+          mkdir -p dist stage
+
+          build_pkg() {
+            goos="$1"
+            goarch="$2"
+            ext="$3"
+            label="$4"
+            name="submarine-server-${VERSION}-${label}"
+            dir="stage/${name}"
+
+            mkdir -p "${dir}/src"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build \
+              -trimpath \
+              -ldflags="-s -w -X main.version=${VERSION}" \
+              -o "${dir}/submarine-server${ext}" \
+              ./cmd/submarine-server
+
+            cp submarine.conf.example "${dir}/"
+            if [ "$goos" = "linux" ]; then
+              cp install.sh "${dir}/"
+              chmod 0755 "${dir}/install.sh" "${dir}/submarine-server${ext}"
+            fi
+
+            git archive HEAD | tar -x -C "${dir}/src"
+            (cd stage && zip -rq "../dist/${name}.zip" "${name}")
+          }
+
+          build_pkg linux amd64 "" linux-amd64
+          build_pkg linux arm64 "" linux-arm64
+          build_pkg windows amd64 ".exe" windows-amd64
+
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          gh release create "$VERSION" dist/*.zip dist/SHA256SUMS.txt \
+            --title "$VERSION" \
+            --generate-notes
