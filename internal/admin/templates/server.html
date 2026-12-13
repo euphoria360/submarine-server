@@ -1,0 +1,72 @@
+{{define "content"}}{{$d := .Data}}
+<h1>Server</h1>
+
+<section class="stats">
+  <div class="stat">
+    <span class="label">Database file</span>
+    <span class="value">{{bytes $d.DBSize}}</span>
+    <span class="sub mono">{{$d.Config.DBPath}}</span>
+  </div>
+  <div class="stat">
+    <span class="label">Sync API</span>
+    <span class="value mono">{{$d.Config.ListenAddr}}</span>
+    <span class="sub">{{if $d.TLS.Enabled}}HTTPS ({{$d.TLS.Mode}}){{else}}HTTP{{end}} · {{if $d.Config.BasePath}}<span class="mono">{{$d.Config.BasePath}}</span>{{else}}/{{end}}</span>
+  </div>
+  <div class="stat">
+    <span class="label">Admin UI</span>
+    <span class="value mono">{{$d.Config.AdminAddr}}</span>
+    <span class="sub">Auth: {{$d.AdminAuth}}</span>
+  </div>
+  <div class="stat">
+    <span class="label">Sign-up</span>
+    <span class="value">{{$d.Config.Signup}}</span>
+    <span class="sub">{{if $d.Config.SMTPEnabled}}SMTP via {{$d.Config.SMTP.Host}}{{else}}Codes logged to stdout{{end}}</span>
+  </div>
+</section>
+
+<section class="panel">
+  <h2>TLS / HTTPS</h2>
+  {{if $d.TLS.Enabled}}
+  <p>Mode: <span class="badge ok">{{$d.TLS.Mode}}</span> · Expires: {{when $d.TLS.NotAfter}}</p>
+  <p class="hint">SHA-256 fingerprint (for verifying self-signed trust in Submarine):</p>
+  <p class="code">{{$d.TLS.Fingerprint}}</p>
+  <p class="hint">Cert: <code>{{$d.TLS.CertPath}}</code> · Key: <code>{{$d.TLS.KeyPath}}</code>{{if $d.SANs}}<br>SANs: <code>{{$d.SANs}}</code>{{end}}</p>
+  {{else}}
+  <p>Status: <span class="badge warn">disabled (plain HTTP)</span></p>
+  <p class="hint">Plain HTTP is only recommended on localhost or behind a TLS-terminating reverse proxy. Use <code>--tls-self-signed</code> or <code>--tls-cert</code>/<code>--tls-key</code> for direct LAN access.</p>
+  {{end}}
+</section>
+
+<section class="panel">
+  <h2>Database &amp; maintenance</h2>
+  <div class="buttons">
+    <form method="post" action="/server/backup"><button class="primary">Download backup (.db)</button></form>
+    <form method="post" action="/server/purge-tokens"><button>Purge expired email tokens</button></form>
+    <form method="post" action="/server/vacuum"><button>Compact database (VACUUM)</button></form>
+  </div>
+  <p class="hint">Backups use SQLite <code>VACUUM INTO</code> for a consistent hot snapshot without stopping sync.</p>
+</section>
+
+<h2>Active configuration</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Setting</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>LISTEN_ADDR</td><td class="mono">{{$d.Config.ListenAddr}}</td></tr>
+    <tr><td>ADMIN_ADDR</td><td class="mono">{{$d.Config.AdminAddr}}</td></tr>
+    <tr><td>DB_PATH</td><td class="mono">{{$d.Config.DBPath}}</td></tr>
+    <tr><td>BASE_PATH</td><td class="mono">{{if $d.Config.BasePath}}{{$d.Config.BasePath}}{{else}}—{{end}}</td></tr>
+    <tr><td>SIGNUP</td><td class="mono">{{$d.Config.Signup}}</td></tr>
+    <tr><td>TLS_MODE</td><td class="mono">{{$d.TLS.Mode}}</td></tr>
+    <tr><td>ALLOW_INSECURE_HTTP</td><td class="mono">{{$d.Config.AllowInsecureHTTP}}</td></tr>
+    <tr><td>TRUST_PROXY_HEADER</td><td class="mono">{{if $d.Config.TrustProxyHeader}}{{$d.Config.TrustProxyHeader}}{{else}}—{{end}}</td></tr>
+    <tr><td>MAX_BODY_MB</td><td class="mono">{{$d.MaxBodyMB}} MB</td></tr>
+    <tr><td>MAX_RECORD_MB</td><td class="mono">{{$d.MaxRecordMB}} MB</td></tr>
+    <tr><td>SERVER_NAME</td><td>{{$d.Config.ServerName}}</td></tr>
+    <tr><td>SMTP</td><td>{{if $d.Config.SMTPEnabled}}<span class="mono">{{$d.Config.SMTP.Host}}:{{$d.Config.SMTP.Port}} ({{$d.Config.SMTP.Security}})</span>{{else}}Disabled (codes written to stdout){{end}}</td></tr>
+    <tr><td>Admin authentication</td><td>{{$d.AdminAuth}}</td></tr>
+  </tbody>
+</table>
+</div>
+<p class="hint">Secrets (passwords and tokens) are never shown here. Change settings via CLI flags, environment variables, or <code>submarine.conf</code> and restart.</p>
+{{end}}

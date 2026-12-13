@@ -167,3 +167,27 @@ dl.facts dd { margin: 0; overflow-wrap: anywhere; }
   .actor { margin-left: 0; width: 100%; }
   h1 { font-size: 19px; }
 }
+
+/* Anchor buttons & inline log/code helpers */
+a.btn {
+  display: inline-flex; align-items: center; height: 36px; padding: 0 14px;
+  border-radius: 8px; font: inherit; font-weight: 600;
+  border: 1px solid var(--border); background: var(--panel); color: var(--text);
+  text-decoration: none;
+}
+a.btn:hover { background: var(--bg); text-decoration: none; }
+a.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+a.btn.primary:hover { filter: brightness(1.08); }
+
+.code-inline {
+  display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px; padding: 3px 8px; background: var(--code-bg); border-radius: 6px;
+  user-select: all; letter-spacing: 0.03em;
+}
+td.wrap-cell { white-space: normal; word-break: break-word; min-width: 180px; }
+.log-pre {
+  margin: 8px 0 0; padding: 10px 12px; background: var(--code-bg); border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; white-space: pre-wrap; word-break: break-word; max-width: 480px;
+}
+details summary { cursor: pointer; color: var(--accent); font-weight: 500; }

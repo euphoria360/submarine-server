@@ -1,0 +1,87 @@
+{{define "content"}}{{$d := .Data}}
+<h1>Logs &amp; Auth Codes</h1>
+
+<section class="panel">
+  <div class="buttons">
+    <a class="btn" href="/logs{{if gt $d.Refresh 0}}?refresh={{$d.Refresh}}{{end}}">Refresh now</a>
+    {{if gt $d.Refresh 0}}
+    <a class="btn primary" href="/logs">Auto-refresh: ON ({{$d.Refresh}}s) · Stop</a>
+    {{else}}
+    <a class="btn" href="/logs?refresh=5">Auto-refresh (5s)</a>
+    {{end}}
+    {{if and (not $d.SMTPEnabled) (gt (len $d.Outbox) 0)}}
+    <form method="post" action="/logs/clear-outbox"><button>Clear outbox</button></form>
+    {{end}}
+    {{if gt (len $d.Entries) 0}}
+    <form method="post" action="/logs/clear-logs"><button>Clear log buffer</button></form>
+    {{end}}
+  </div>
+  <p class="hint">All entries are held strictly in memory (cleared on server restart).{{if gt $d.Refresh 0}} Page refreshes automatically every {{$d.Refresh}} seconds.{{end}}</p>
+</section>
+
+<h2>Local Mail Outbox (Auth Codes)</h2>
+{{if $d.SMTPEnabled}}
+<section class="panel">
+  <p>SMTP is enabled (<span class="mono">{{$d.SMTPHost}}</span>). Verification, password-reset, and sign-in codes are delivered by email and are not captured here.</p>
+</section>
+{{else}}
+<p class="hint">SMTP is not configured, so verification, password-reset, and sign-in codes sent during client sign-up or login are captured here for easy copy-paste.</p>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th>Time</th>
+      <th>Recipient</th>
+      <th>Subject</th>
+      <th>One-time code</th>
+      <th>Email</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range $d.Outbox}}
+    <tr>
+      <td class="mono">{{whenSec .Time}}</td>
+      <td>{{.To}}</td>
+      <td>{{.Subject}}</td>
+      <td>{{if .Code}}<code class="code-inline">{{.Code}}</code>{{else}}<span class="muted">—</span>{{end}}</td>
+      <td class="wrap-cell">
+        <details>
+          <summary>View body</summary>
+          <pre class="log-pre">{{.Body}}</pre>
+        </details>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="5" class="empty">No outgoing auth emails captured yet. Trigger a sign-up, password reset, or email sign-in in Submarine to see its code here.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+
+<h2>Recent Server Logs</h2>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th>Time</th>
+      <th>Level</th>
+      <th>Message</th>
+      <th>Details</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range $d.Entries}}
+    <tr>
+      <td class="mono">{{whenSec .Time}}</td>
+      <td><span class="badge {{levelClass .Level}}">{{.Level.String}}</span></td>
+      <td class="wrap-cell">{{.Message}}</td>
+      <td class="mono wrap-cell">{{if .Attrs}}{{.Attrs}}{{else}}<span class="muted">—</span>{{end}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="4" class="empty">No log entries in buffer.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}

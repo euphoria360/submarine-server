@@ -62,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	pub("POST /auth/request-login", s.requestLogin)
 	pub("POST /auth/login-with-link", s.loginWithLink)
 	auth("POST /auth/logout", s.logout)
+	auth("POST /auth/delete-account", s.deleteAccount)
 
 	auth("POST /sync", s.sync)
 	auth("GET /sync/profiles", s.syncProfiles)

@@ -1,0 +1,42 @@
+# Example submarine-server configuration
+# Place at /etc/submarine-server/submarine.conf or pass via --config <path>.
+# Precedence: CLI flags > environment variables > config file > defaults.
+
+LISTEN_ADDR=127.0.0.1:8080
+DB_PATH=/var/lib/submarine-server/submarine.db
+# BASE_PATH=/submarine
+
+# open | allowlist | closed
+SIGNUP=allowlist
+
+# TLS / HTTPS (mandatory when LISTEN_ADDR or ADMIN_ADDR is non-loopback)
+# Option 1: generate and persist a self-signed cert in the DB directory:
+# TLS_SELF_SIGNED=true
+# TLS_SANS=sync.lan,192.168.1.50
+#
+# Option 2: bring your own PEM certificate and private key:
+# TLS_CERT=/etc/submarine-server/cert.pem
+# TLS_KEY=/etc/submarine-server/key.pem
+#
+# Escape hatch for containerized reverse-proxy setups binding 0.0.0.0:
+# ALLOW_INSECURE_HTTP=true
+
+# TRUST_PROXY_HEADER=CF-Connecting-IP
+# MAX_BODY_MB=20
+# MAX_RECORD_MB=4
+# SERVER_NAME=Submarine Sync
+
+# Admin Web UI (disabled when ADMIN_ADDR is empty)
+# ADMIN_ADDR=127.0.0.1:8081
+# ADMIN_PASSWORD=change-me
+# CF_ACCESS_TEAM_DOMAIN=yourteam
+# CF_ACCESS_AUD=
+# ADMIN_INSECURE_NO_AUTH=false
+
+# Optional SMTP (without SMTP_HOST, auth codes are printed to logs)
+# SMTP_HOST=smtp.example.com
+# SMTP_PORT=587
+# SMTP_SECURITY=starttls
+# SMTP_USERNAME=
+# SMTP_PASSWORD=
+# SMTP_FROM="Submarine Sync <submarine@example.com>"

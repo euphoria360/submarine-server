@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+{{if gt .Refresh 0}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}
 <title>{{.Title}} · Submarine admin</title>
 <link rel="stylesheet" href="/static/admin.css">
 </head>
@@ -15,6 +16,8 @@
       <a href="/"{{if eq .Nav "users"}} aria-current="page"{{end}}>Users</a>
       <a href="/shares"{{if eq .Nav "shares"}} aria-current="page"{{end}}>Shares</a>
       <a href="/signup"{{if eq .Nav "signup"}} aria-current="page"{{end}}>Sign-up</a>
+      <a href="/server"{{if eq .Nav "server"}} aria-current="page"{{end}}>Server</a>
+      <a href="/logs"{{if eq .Nav "logs"}} aria-current="page"{{end}}>Logs</a>
     </nav>
     <span class="actor">Signed in as {{.Actor}}</span>
   </div>

@@ -12,13 +12,18 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"code.reedpeople.com/tehgreedo/submarine-server/internal/api"
 	"code.reedpeople.com/tehgreedo/submarine-server/internal/config"
+	"code.reedpeople.com/tehgreedo/submarine-server/internal/logbuf"
+	"code.reedpeople.com/tehgreedo/submarine-server/internal/mail"
 	"code.reedpeople.com/tehgreedo/submarine-server/internal/store"
+	"code.reedpeople.com/tehgreedo/submarine-server/internal/tlsutil"
 )
 
 //go:embed templates/*.html
@@ -32,18 +37,24 @@ type Server struct {
 	store        *store.Store
 	log          *slog.Logger
 	version      string
+	tls          tlsutil.Info
+	outbox       *mail.Outbox
+	logRing      *logbuf.Ring
 	access       *accessVerifier // nil unless Cloudflare Access is configured
 	passwordGate *failGate
 	pages        map[string]*template.Template
 	now          func() time.Time
 }
 
-func New(cfg config.Config, st *store.Store, log *slog.Logger, version string) *Server {
+func New(cfg config.Config, st *store.Store, log *slog.Logger, version string, tlsInfo tlsutil.Info, outbox *mail.Outbox, logRing *logbuf.Ring) *Server {
 	a := &Server{
 		cfg:          cfg,
 		store:        st,
 		log:          log,
 		version:      version,
+		tls:          tlsInfo,
+		outbox:       outbox,
+		logRing:      logRing,
 		passwordGate: newFailGate(),
 		now:          time.Now,
 	}
@@ -51,7 +62,7 @@ func New(cfg config.Config, st *store.Store, log *slog.Logger, version string) *
 		a.access = newAccessVerifier(cfg.AccessTeamDomain, cfg.AccessAUD)
 	}
 	a.pages = map[string]*template.Template{}
-	for _, name := range []string{"users", "user", "code", "shares", "share", "signup", "error"} {
+	for _, name := range []string{"users", "user", "code", "shares", "share", "signup", "server", "logs", "error"} {
 		a.pages[name] = template.Must(template.New("").Funcs(a.funcs()).
 			ParseFS(templateFS, "templates/layout.html", "templates/"+name+".html"))
 	}
@@ -73,6 +84,13 @@ func (a *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /signup", a.signup)
 	mux.HandleFunc("POST /signup/allow", a.allow)
 	mux.HandleFunc("POST /signup/remove", a.unallow)
+	mux.HandleFunc("GET /server", a.serverPage)
+	mux.HandleFunc("POST /server/backup", a.serverBackup)
+	mux.HandleFunc("POST /server/purge-tokens", a.serverPurgeTokens)
+	mux.HandleFunc("POST /server/vacuum", a.serverVacuum)
+	mux.HandleFunc("GET /logs", a.logsPage)
+	mux.HandleFunc("POST /logs/clear-outbox", a.logsClearOutbox)
+	mux.HandleFunc("POST /logs/clear-logs", a.logsClearLogs)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, http.StatusNotFound, "There's no page here.")
 	})
@@ -104,10 +122,15 @@ type page struct {
 	Flash   string
 	Error   string
 	Version string
+	Refresh int
 	Data    any
 }
 
 func (a *Server) render(w http.ResponseWriter, r *http.Request, status int, name, title, nav string, data any) {
+	a.renderWithRefresh(w, r, status, name, title, nav, 0, data)
+}
+
+func (a *Server) renderWithRefresh(w http.ResponseWriter, r *http.Request, status int, name, title, nav string, refresh int, data any) {
 	p := page{
 		Title:   title,
 		Nav:     nav,
@@ -115,6 +138,7 @@ func (a *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		Flash:   flashes[r.URL.Query().Get("done")],
 		Error:   errorsByKey[r.URL.Query().Get("err")],
 		Version: a.version,
+		Refresh: refresh,
 		Data:    data,
 	}
 	var buf strings.Builder
@@ -147,6 +171,11 @@ var flashes = map[string]string{
 	"sharedel":  "Share deleted.",
 	"allowed":   "Added to the sign-up allowlist.",
 	"removed":   "Removed from the sign-up allowlist.",
+	"profdel":   "Profile deleted.",
+	"purged":    "Expired email tokens purged.",
+	"vacuumed":      "Database compacted (VACUUM).",
+	"outboxcleared": "Local mail outbox cleared.",
+	"logscleared":   "Server log buffer cleared.",
 }
 
 var errorsByKey = map[string]string{
@@ -335,6 +364,23 @@ func (a *Server) userAction(w http.ResponseWriter, r *http.Request) {
 		}
 		a.audit(r, action+" user", "email", u.Email)
 		a.redirect(w, r, back, "done="+action+"d")
+	case "delete-profile":
+		prof := strings.TrimSpace(r.FormValue("profile"))
+		if prof == "" {
+			a.redirect(w, r, back, "err=notfound")
+			return
+		}
+		n, err := a.store.DeletePartition(ctx, u.ID, prof)
+		if err != nil {
+			a.internalError(w, r, err)
+			return
+		}
+		if n == 0 {
+			a.redirect(w, r, back, "err=notfound")
+			return
+		}
+		a.audit(r, "delete profile", "email", u.Email, "profile", prof, "rows", n)
+		a.redirect(w, r, back, "done=profdel")
 	case "delete":
 		if !strings.EqualFold(strings.TrimSpace(r.FormValue("confirm")), u.Email) {
 			a.redirect(w, r, back, "err=confirm")
@@ -490,6 +536,22 @@ func (a *Server) funcs() template.FuncMap {
 			}
 			return t.UTC().Format("2006-01-02 15:04 UTC")
 		},
+		"whenSec": func(t time.Time) string {
+			if t.IsZero() {
+				return ""
+			}
+			return t.UTC().Format("2006-01-02 15:04:05 UTC")
+		},
+		"levelClass": func(lvl slog.Level) string {
+			switch {
+			case lvl >= slog.LevelError:
+				return "danger"
+			case lvl >= slog.LevelWarn:
+				return "warn"
+			default:
+				return "ok"
+			}
+		},
 		// pct is a bar width in whole percent; any non-zero value gets at
 		// least 1% so it stays visible.
 		"pct": func(n, top int64) int64 {
@@ -549,4 +611,135 @@ func plural(n int, unit string) string {
 		return "1 " + unit
 	}
 	return fmt.Sprintf("%d %ss", n, unit)
+}
+
+// ---------------------------------------------------------------------------
+// Server & Maintenance
+// ---------------------------------------------------------------------------
+
+type serverData struct {
+	Config      config.Config
+	TLS         tlsutil.Info
+	DBSize      int64
+	MaxBodyMB   int64
+	MaxRecordMB int
+	AdminAuth   string
+	SANs        string
+}
+
+func (a *Server) adminAuthLabel() string {
+	switch {
+	case a.cfg.AccessEnabled() && a.cfg.AdminPassword != "":
+		return "Cloudflare Access + Basic Auth"
+	case a.cfg.AccessEnabled():
+		return "Cloudflare Access"
+	case a.cfg.AdminPassword != "":
+		return "HTTP Basic Auth"
+	default:
+		return "Disabled (ADMIN_INSECURE_NO_AUTH)"
+	}
+}
+
+func (a *Server) serverPage(w http.ResponseWriter, r *http.Request) {
+	dbSize, err := a.store.DBSize(r.Context())
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	d := serverData{
+		Config:      a.cfg,
+		TLS:         a.tls,
+		DBSize:      dbSize,
+		MaxBodyMB:   a.cfg.MaxBodyBytes >> 20,
+		MaxRecordMB: a.cfg.MaxBlobChars >> 21,
+		AdminAuth:   a.adminAuthLabel(),
+		SANs:        strings.Join(a.tls.SANs, ", "),
+	}
+	a.render(w, r, http.StatusOK, "server", "Server", "server", d)
+}
+
+func (a *Server) serverBackup(w http.ResponseWriter, r *http.Request) {
+	dir, err := os.MkdirTemp("", "submarine-backup-*")
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	defer os.RemoveAll(dir)
+
+	filename := fmt.Sprintf("submarine-backup-%s.db", a.now().UTC().Format("2006-01-02"))
+	tmpPath := filepath.Join(dir, filename)
+	if err := a.store.Backup(r.Context(), tmpPath); err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	a.audit(r, "download backup")
+	w.Header().Set("Content-Type", "application/x-sqlite3")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	http.ServeFile(w, r, tmpPath)
+}
+
+func (a *Server) serverPurgeTokens(w http.ResponseWriter, r *http.Request) {
+	n, err := a.store.PurgeEmailTokens(r.Context())
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	a.audit(r, "purge email tokens", "count", n)
+	a.redirect(w, r, "/server", "done=purged")
+}
+
+func (a *Server) serverVacuum(w http.ResponseWriter, r *http.Request) {
+	if err := a.store.Vacuum(r.Context()); err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	a.audit(r, "vacuum database")
+	a.redirect(w, r, "/server", "done=vacuumed")
+}
+
+// ---------------------------------------------------------------------------
+// Logs & Local Auth Outbox
+// ---------------------------------------------------------------------------
+
+type logsData struct {
+	SMTPEnabled bool
+	SMTPHost    string
+	Outbox      []mail.OutboxEntry
+	Entries     []logbuf.Entry
+	Refresh     int
+}
+
+func (a *Server) logsPage(w http.ResponseWriter, r *http.Request) {
+	refresh := 0
+	if r.URL.Query().Get("refresh") == "5" {
+		refresh = 5
+	}
+	d := logsData{
+		SMTPEnabled: a.cfg.SMTPEnabled(),
+		SMTPHost:    a.cfg.SMTP.Host,
+		Refresh:     refresh,
+	}
+	if a.outbox != nil {
+		d.Outbox = a.outbox.List()
+	}
+	if a.logRing != nil {
+		d.Entries = a.logRing.Entries()
+	}
+	a.renderWithRefresh(w, r, http.StatusOK, "logs", "Logs", "logs", refresh, d)
+}
+
+func (a *Server) logsClearOutbox(w http.ResponseWriter, r *http.Request) {
+	if a.outbox != nil {
+		a.outbox.Clear()
+	}
+	a.audit(r, "clear local mail outbox")
+	a.redirect(w, r, "/logs", "done=outboxcleared")
+}
+
+func (a *Server) logsClearLogs(w http.ResponseWriter, r *http.Request) {
+	if a.logRing != nil {
+		a.logRing.Clear()
+	}
+	a.audit(r, "clear server log buffer")
+	a.redirect(w, r, "/logs", "done=logscleared")
 }

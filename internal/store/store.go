@@ -67,6 +67,12 @@ func (s *Store) Backup(ctx context.Context, path string) error {
 
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
+// Vacuum compacts the SQLite database file to reclaim unused pages.
+func (s *Store) Vacuum(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `VACUUM`)
+	return err
+}
+
 func (s *Store) nowMS() int64 { return s.Now().UnixMilli() }
 
 // tx runs fn inside a write transaction, committing on success.

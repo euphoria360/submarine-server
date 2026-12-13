@@ -182,6 +182,51 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request, _ *store.User) {
 	writeJSON(w, http.StatusOK, okBody)
 }
 
+// POST /auth/delete-account
+func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, u *store.User) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	ip := s.clientIP(r)
+	if wait := s.logins.wait(u.Email, ip); wait > 0 {
+		writeError(w, http.StatusTooManyRequests, "too_many_attempts",
+			fmt.Sprintf("Too many failed password attempts. Try again in %d seconds.", int(math.Ceil(wait.Seconds()))))
+		return
+	}
+	full, err := s.store.UserByID(r.Context(), u.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired session")
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	if full.PasswordHash == "" || req.Password == "" {
+		secret.BurnPasswordCheck(req.Password)
+	}
+	if full.PasswordHash == "" || req.Password == "" || !secret.VerifyPassword(full.PasswordHash, req.Password) {
+		s.logins.fail(u.Email, ip)
+		writeError(w, http.StatusForbidden, "reauth_required", "Deleting your account needs your account password")
+		return
+	}
+	s.logins.clearEmail(u.Email)
+	err = s.store.DeleteUser(r.Context(), u.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "Invalid or expired session")
+		return
+	}
+	if err != nil {
+		s.internalError(w, r, err)
+		return
+	}
+	s.log.Info("account deleted", "user_id", u.ID)
+	writeJSON(w, http.StatusOK, okBody)
+}
+
 // POST /auth/request-reset
 func (s *Server) requestReset(w http.ResponseWriter, r *http.Request) {
 	s.requestEmailToken(w, r, store.PurposeReset, resetTTL, "Reset your password",

@@ -44,7 +44,7 @@
 <div class="table-wrap">
 <table>
   <thead>
-    <tr><th>Name</th><th class="num">Items</th><th class="num">Tombstones</th><th class="num">Records</th><th class="num">Size</th><th>Last sync</th></tr>
+    <tr><th>Name</th><th class="num">Items</th><th class="num">Tombstones</th><th class="num">Records</th><th class="num">Size</th><th>Last sync</th><th></th></tr>
   </thead>
   <tbody>
   {{range $d.Profiles}}
@@ -55,9 +55,10 @@
       <td class="num">{{num .Records}}</td>
       <td class="num">{{bytes .Bytes}}</td>
       <td title="{{when .LastUpdated}}">{{ago .LastUpdated}}</td>
+      <td class="num"><form method="post" action="/users/{{$u.ID}}/delete-profile"><input type="hidden" name="profile" value="{{.Profile}}"><button class="danger-outline">Delete</button></form></td>
     </tr>
   {{else}}
-    <tr><td colspan="6" class="empty">No synced profiles.</td></tr>
+    <tr><td colspan="7" class="empty">No synced profiles.</td></tr>
   {{end}}
   </tbody>
 </table>

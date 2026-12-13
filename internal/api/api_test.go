@@ -725,3 +725,25 @@ func TestUnknownRouteIsJSON404(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+func TestDeleteAccount(t *testing.T) {
+	e := newEnv(t)
+	tok := e.newUser("del@example.com")
+	e.expect(e.post("/sync", tok, map[string]any{
+		"profile": "p1",
+		"records": []store.Record{rec("1", "t1", "aa")},
+	}), 200)
+
+	r := e.expect(e.post("/auth/delete-account", tok, map[string]string{"password": "wrong-password"}), 403)
+	if r.obj()["error"] != "reauth_required" {
+		t.Fatalf("expected reauth_required, got %s", r.raw)
+	}
+	e.expect(e.call("GET", "/sync/profiles", tok, nil), 200)
+
+	r = e.expect(e.post("/auth/delete-account", tok, map[string]string{"password": "hunter2222"}), 200)
+	if r.obj()["ok"] != true {
+		t.Fatalf("expected ok:true, got %s", r.raw)
+	}
+	e.expect(e.call("GET", "/sync/profiles", tok, nil), 401)
+	e.expect(e.post("/auth/login", "", map[string]string{"email": "del@example.com", "password": "hunter2222"}), 401)
+}

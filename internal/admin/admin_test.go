@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -19,17 +20,22 @@ import (
 	"time"
 
 	"code.reedpeople.com/tehgreedo/submarine-server/internal/config"
+	"code.reedpeople.com/tehgreedo/submarine-server/internal/logbuf"
+	"code.reedpeople.com/tehgreedo/submarine-server/internal/mail"
 	"code.reedpeople.com/tehgreedo/submarine-server/internal/secret"
 	"code.reedpeople.com/tehgreedo/submarine-server/internal/store"
+	"code.reedpeople.com/tehgreedo/submarine-server/internal/tlsutil"
 )
 
 const testPassword = "correct horse"
 
 type env struct {
-	t     *testing.T
-	admin *Server
-	http  *httptest.Server
-	store *store.Store
+	t      *testing.T
+	admin  *Server
+	http   *httptest.Server
+	store  *store.Store
+	outbox *mail.Outbox
+	logs   *logbuf.Ring
 }
 
 func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
@@ -43,10 +49,13 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	a := New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)), "test")
+	o := mail.NewOutbox(50)
+	lr := logbuf.New(200)
+	logger := slog.New(logbuf.NewTeeHandler(slog.NewTextHandler(io.Discard, nil), lr))
+	a := New(cfg, st, logger, "test", tlsutil.Info{Mode: "disabled"}, o, lr)
 	hs := httptest.NewServer(a.Handler())
 	t.Cleanup(hs.Close)
-	return &env{t: t, admin: a, http: hs, store: st}
+	return &env{t: t, admin: a, http: hs, store: st, outbox: o, logs: lr}
 }
 
 type resp struct {
@@ -422,4 +431,70 @@ func TestAccessGuardsHandler(t *testing.T) {
 	tok := f.token(t, f.claims(), f.kid, f.key)
 	e.expect(e.do("GET", "/", nil, "-auth", "", "Cf-Access-Jwt-Assertion", tok), 200, "Signed in as admin@example.com")
 	e.expect(e.do("GET", "/", nil, "-auth", "", "Cookie", "CF_Authorization="+tok), 200, "admin@example.com")
+}
+
+func TestDeleteProfile(t *testing.T) {
+	e := newEnv(t)
+	alice, _ := e.seed()
+	base := fmt.Sprintf("/users/%d", alice)
+	r := e.expect(e.post(base+"/delete-profile", "profile", "0123456789abcdef0123456789abcdef"), 303)
+	if r.location != base+"?done=profdel" {
+		t.Fatalf("delete-profile redirect: %s", r.location)
+	}
+	profs, err := e.store.ProfileStats(t.Context(), alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(profs) != 0 {
+		t.Fatalf("expected 0 profiles after delete, got %d", len(profs))
+	}
+}
+
+func TestServerPageAndMaintenance(t *testing.T) {
+	e := newEnv(t)
+	e.seed()
+	e.expect(e.get("/server"), 200, "Active configuration", "Download backup")
+
+	r := e.expect(e.post("/server/purge-tokens"), 303)
+	if r.location != "/server?done=purged" {
+		t.Fatalf("purge redirect: %s", r.location)
+	}
+	r = e.expect(e.post("/server/vacuum"), 303)
+	if r.location != "/server?done=vacuumed" {
+		t.Fatalf("vacuum redirect: %s", r.location)
+	}
+	b := e.expect(e.post("/server/backup"), 200)
+	if !strings.HasPrefix(b.body, "SQLite format 3") {
+		t.Fatalf("expected SQLite backup header, got %q", b.body[:min(16, len(b.body))])
+	}
+}
+
+func TestLogsPageAndOutbox(t *testing.T) {
+	e := newEnv(t)
+	e.outbox.Add("signup@example.com", "Verify your email", "Your verification code:\n\n    0123456789abcdef0123456789abcdef\n")
+	e.admin.log.Info("test log line", "ip", "192.168.1.50")
+
+	e.expect(e.get("/logs"), 200,
+		"Local Mail Outbox",
+		"signup@example.com",
+		"0123456789abcdef0123456789abcdef",
+		"test log line",
+		"ip=192.168.1.50",
+	)
+
+	r := e.expect(e.get("/logs?refresh=5"), 200, `<meta http-equiv="refresh" content="5">`)
+	if strings.Contains(r.body, "Auto-refresh (5s)") {
+		t.Fatalf("expected stop link when refresh=5 is active")
+	}
+
+	// Clearing outbox works and flashes confirmation.
+	res := e.expect(e.post("/logs/clear-outbox"), 303)
+	r = e.expect(e.get(res.location), 200, "Local mail outbox cleared", "No outgoing auth emails captured yet")
+	if strings.Contains(r.body, "0123456789abcdef0123456789abcdef") {
+		t.Fatalf("outbox token still present after clear")
+	}
+
+	// Clearing log buffer works.
+	res = e.expect(e.post("/logs/clear-logs"), 303)
+	e.expect(e.get(res.location), 200, "Server log buffer cleared")
 }
